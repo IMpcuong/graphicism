@@ -97,17 +97,25 @@ fragment float4 draw_frag_triangle()
   return float4(1.0, 0.2, 0.1, 1.0); // Opaque red-orange
 }
 
-vertex float4 draw_vert_triangle_outline(uint vert_id [[vertex_id]],
-    constant float2 &offset [[buffer(0)]])
+vertex Visible_Vert draw_vert_triangle_outline(uint vert_id [[vertex_id]],
+    uint instance_id [[instance_id]],
+    constant float2 *offsets [[buffer(0)]],
+    constant Vert *verts [[buffer(1)]])
 {
-  constexpr float2 pos[4] = {
-    float2(0.0, 0.2),
-    float2(-0.2, -0.2),
-    float2(0.2, -0.2),
-    float2(0.0, 0.2), // Close the outline
-  };
+  constexpr float _margin = 0.05f;
+  // Visit order to close the outline of a triangle: 0->1->2->0.
+  uint id = (vert_id == 3) ? 0 : vert_id;
+  float4 pos = verts[id].pos;
+  // Expand non-zero coords away from the origin.
+  if (pos.x != 0.0f)
+    pos.x += sign(pos.x) * _margin;
+  if (pos.y != 0.0f)
+    pos.y += sign(pos.y) * _margin;
 
-  return float4(pos[vert_id] + offset, 0.0, 1.0);
+  Visible_Vert triangle_outline;
+  triangle_outline.pos = pos + float4(offsets[instance_id], 0.0f, /*depth=*/ -0.25f);
+
+  return triangle_outline;
 }
 
 fragment float4 draw_frag_triangle_outline()
@@ -204,7 +212,8 @@ public:
     circle_motion.update_circle_pos(this->x_, this->y_);
 
     constexpr float _spacing = 0.25f;
-    const float offsets[5][2] = {
+#define _triangle_quan 5
+    const float offsets[_triangle_quan][2] = {
       {this->x_ - _spacing, this->y_ - _spacing},
       {this->x_ - _spacing, this->y_ + _spacing},
       {this->x_, this->y_},
@@ -227,7 +236,7 @@ public:
         /*length=*/ sizeof(verts),
         /*options=*/ MTL::ResourceStorageModeShared);
 
-    // Color-filled for all `instanceCount` triangles.
+    // Color-filled for all `_triangle_quan` triangles.
     enc->setRenderPipelineState(pstates[1].get());
     // enc->setVertexBytes(offset, sizeof(offset) /*length=*/, 0 /*index=*/);
     enc->setVertexBuffer(offsets_buf, /*offset=*/ 0, /*index=*/ 0);
@@ -235,15 +244,16 @@ public:
     enc->drawPrimitives(MTL::PrimitiveTypeTriangle,
         /*vertexStart=*/ NS::UInteger(0),
         /*vertexCount=*/ NS::UInteger(3),
-        /*instanceCount=*/ NS::UInteger(6));
-    for (const auto &offset : offsets)
-    {
-      // Outline-drawed for this triangle.
-      enc->setRenderPipelineState(pstates[2].get());
-      enc->setVertexBytes(offset, sizeof(offset) /*length=*/, 0 /*index=*/);
-      enc->drawPrimitives(MTL::PrimitiveTypeLineStrip,
-          NS::UInteger(0) /*vertexStart=*/, NS::UInteger(4) /*vertexCount=*/);
-    }
+        /*instanceCount=*/ NS::UInteger(_triangle_quan));
+
+    // Outline-drawed for all `_triangle_quan` triangles.
+    enc->setRenderPipelineState(pstates[2].get());
+    enc->setVertexBuffer(offsets_buf, /*offset=*/ 0, /*index=*/ 0);
+    enc->setVertexBuffer(verts_buf, /*offset=*/ 0, /*index=*/ 1);
+    enc->drawPrimitives(MTL::PrimitiveTypeLineStrip,
+        /*vertexStart=*/ NS::UInteger(0),
+        /*vertexCount=*/ NS::UInteger(4),
+        /*instanceCount=*/ NS::UInteger(_triangle_quan));
 
     enc->endEncoding();
     cmd->presentDrawable(drawable);
