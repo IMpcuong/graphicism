@@ -87,14 +87,14 @@ vertex Visible_Vert draw_vert_triangle(uint vert_id [[vertex_id]],
 {
   Visible_Vert triangle;
   triangle.pos = verts[vert_id].pos + float4(offsets[instance_id], 0.0, 0.0);
-  triangle.rgba = verts[vert_id].rgba;
+  triangle.rgba = verts[vert_id].rgba; // ???
 
   return triangle;
 }
 
 fragment float4 draw_frag_triangle()
 {
-  return float4(1.0, 0.2, 0.1, 1.0); // Opaque red-orange
+  return float4(1.0f, 0.2f, 0.1f, 1.0f); // Opaque red-orange
 }
 
 vertex Visible_Vert draw_vert_triangle_outline(uint vert_id [[vertex_id]],
@@ -120,7 +120,26 @@ vertex Visible_Vert draw_vert_triangle_outline(uint vert_id [[vertex_id]],
 
 fragment float4 draw_frag_triangle_outline()
 {
-  return float4(0.0, 0.0, 0.0, 1.0); // Black
+  return float4(0.0f, 0.0f, 0.0f, 1.0f); // Black
+}
+
+vertex Visible_Vert draw_vert_triangle_shadow(uint vert_id [[vertex_id]],
+    uint instance_id [[instance_id]],
+    constant float2 *offsets [[buffer(0)]],
+    constant Vert *verts [[buffer(1)]])
+{
+  constexpr float2 _shadow_shift = float2(0.025f, -0.035f);
+  Visible_Vert triangle_shadow;
+  triangle_shadow.pos = verts[vert_id].pos
+    + float4(offsets[instance_id] + _shadow_shift, 0.0f, 0.0f);
+  triangle_shadow.rgba = float4(0.1f, 0.1f, 0.1f, 1.0f);
+
+  return triangle_shadow;
+}
+
+fragment float4 draw_frag_triangle_shadow(Visible_Vert shadow_vert [[stage_in]])
+{
+  return shadow_vert.rgba;
 }
 )";
 
@@ -235,6 +254,15 @@ public:
         /*pointer=*/ verts,
         /*length=*/ sizeof(verts),
         /*options=*/ MTL::ResourceStorageModeShared);
+
+    // Shadow-drawed for all `_triangle_quan` triangles.
+    enc->setRenderPipelineState(pstates[3].get());
+    enc->setVertexBuffer(offsets_buf, /*offset=*/ 0, /*index=*/ 0);
+    enc->setVertexBuffer(verts_buf, /*offset=*/ 0, /*index=*/ 1);
+    enc->drawPrimitives(MTL::PrimitiveTypeTriangle,
+        /*vertexStart=*/ NS::UInteger(0),
+        /*vertexCount=*/ NS::UInteger(3),
+        /*instanceCount=*/ NS::UInteger(_triangle_quan));
 
     // Color-filled for all `_triangle_quan` triangles.
     enc->setRenderPipelineState(pstates[1].get());
@@ -400,6 +428,15 @@ int main()
   MTL::Function *mtl_draw_frag_triangle_outline_func = mtl_lib->newFunction(draw_frag_triangle_outline_func_name);
 
   if (!init_render_pstate_with(mtl_draw_vert_triangle_outline_func, mtl_draw_frag_triangle_outline_func))
+    return 1;
+
+  NS::String *draw_vert_triangle_shadow_func_name = NS::String::string("draw_vert_triangle_shadow", NS::UTF8StringEncoding);
+  MTL::Function *mtl_draw_vert_triangle_shadow_func = mtl_lib->newFunction(draw_vert_triangle_shadow_func_name);
+
+  NS::String *draw_frag_triangle_shadow_func_name = NS::String::string("draw_frag_triangle_shadow", NS::UTF8StringEncoding);
+  MTL::Function *mtl_draw_frag_triangle_shadow_func = mtl_lib->newFunction(draw_frag_triangle_shadow_func_name);
+
+  if (!init_render_pstate_with(mtl_draw_vert_triangle_shadow_func, mtl_draw_frag_triangle_shadow_func))
     return 1;
 
   // ----- //
