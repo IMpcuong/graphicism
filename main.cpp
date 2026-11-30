@@ -10,6 +10,7 @@
 
 #include <execinfo.h>
 #include <signal.h>
+#include <simd/simd.h>
 
 #include <Metal/Metal.hpp>
 #include <AppKit/AppKit.hpp>
@@ -19,13 +20,13 @@
 
 //
 // @Note(impcuong): Abbrev-list
-//  + mtl  := Metal
-//  + NS   := NeXTSTEP
-//  + CG   := CoreGraphic
-//  + res  := resource
-//  + enc  := encode
-//  + txt  := texture
-//  + desc := descriptor
+//   + mtl  := Metal
+//   + NS   := NeXTSTEP
+//   + CG   := CoreGraphic
+//   + res  := resource
+//   + enc  := encode
+//   + txt  := texture
+//   + desc := descriptor
 //
 
 const char *mtl_shader = R"(
@@ -45,6 +46,7 @@ kernel void add_same_sz_arr_pair(
 struct Visible_Vert
 {
   float4 pos [[position]];
+  float4 rgba;
   float2 coord;
 };
 
@@ -72,16 +74,22 @@ fragment float4 draw_frag_window(Visible_Vert in [[stage_in]],
   return txt.sample(screen_obj, in.coord);
 }
 
-vertex float4 draw_vert_triangle(uint vert_id [[vertex_id]],
-    constant float2 &offset [[buffer(0)]])
+struct Vert
 {
-  constexpr float2 pos[3] = {
-    float2(0.0, 0.3),
-    float2(-0.3, -0.3),
-    float2(0.3, -0.3),
-  };
+  float4 pos;
+  float4 rgba;
+};
 
-  return float4(pos[vert_id] + offset, 0.0, 1.0);
+vertex Visible_Vert draw_vert_triangle(uint vert_id [[vertex_id]],
+    uint instance_id [[instance_id]],
+    constant float2 *offsets [[buffer(0)]],
+    constant Vert *verts [[buffer(1)]])
+{
+  Visible_Vert triangle;
+  triangle.pos = verts[vert_id].pos + float4(offsets[instance_id], 0.0, 0.0);
+  triangle.rgba = verts[vert_id].rgba;
+
+  return triangle;
 }
 
 fragment float4 draw_frag_triangle()
@@ -93,10 +101,10 @@ vertex float4 draw_vert_triangle_outline(uint vert_id [[vertex_id]],
     constant float2 &offset [[buffer(0)]])
 {
   constexpr float2 pos[4] = {
-    float2(0.0, 0.3),
-    float2(-0.3, -0.3),
-    float2(0.3, -0.3),
-    float2(0.0, 0.3), // Close the outline
+    float2(0.0, 0.2),
+    float2(-0.2, -0.2),
+    float2(0.2, -0.2),
+    float2(0.0, 0.2), // Close the outline
   };
 
   return float4(pos[vert_id] + offset, 0.0, 1.0);
@@ -139,9 +147,16 @@ struct Circle_Motion
   }
 };
 
+struct Vert
+{
+  simd::float4 pos;
+  simd::float4 rgba;
+};
+
 class Renderer : public MTK::ViewDelegate
 {
 public:
+  MTL::Device *device;
   MTL::CommandQueue *queue;
   std::vector<Render_PState_Ptr> &pstates;
   MTL::Texture *texture;
@@ -149,13 +164,13 @@ public:
   Circle_Motion circle_motion;
   std::chrono::steady_clock::time_point last_frame = std::chrono::steady_clock::now();
 
-  Renderer(MTL::CommandQueue *queue, std::vector<Render_PState_Ptr> &pstates, MTL::Texture *txt)
-    : queue(queue), pstates(pstates), texture(txt) {}
+  Renderer(MTL::Device *dev, MTL::CommandQueue *queue, std::vector<Render_PState_Ptr> &pstates, MTL::Texture *txt)
+    : device(dev), queue(queue), pstates(pstates), texture(txt) {}
 
   void set_pos_follow_mouse_click(float x, float y)
   {
-    this->x = x;
-    this->y = y;
+    this->x_ = x;
+    this->y_ = y;
     this->circle_motion.center_x = x;
     this->circle_motion.center_y = y;
   }
@@ -164,6 +179,10 @@ public:
   {
     MTL::RenderPassDescriptor *rpd = view->currentRenderPassDescriptor();
     if (!rpd)
+      return;
+
+    CA::MetalDrawable *drawable = view->currentDrawable();
+    if (!drawable)
       return;
 
     auto now = std::chrono::steady_clock::now();
@@ -182,25 +201,44 @@ public:
         NS::UInteger(0) /*vertexStart=*/, NS::UInteger(6) /*vertexCount=*/);
 
     circle_motion.update_delta(dt);
-    circle_motion.update_circle_pos(this->x, this->y);
+    circle_motion.update_circle_pos(this->x_, this->y_);
 
-    constexpr float spacing = 0.25f;
+    constexpr float _spacing = 0.25f;
     const float offsets[5][2] = {
-      {this->x - spacing, this->y - spacing},
-      {this->x - spacing, this->y + spacing},
-      {this->x, this->y},
-      {this->x + spacing, this->y - spacing},
-      {this->x + spacing, this->y + spacing},
+      {this->x_ - _spacing, this->y_ - _spacing},
+      {this->x_ - _spacing, this->y_ + _spacing},
+      {this->x_, this->y_},
+      {this->x_ + _spacing, this->y_ - _spacing},
+      {this->x_ + _spacing, this->y_ + _spacing},
     };
+    MTL::Buffer *offsets_buf = device->newBuffer(
+        /*pointer=*/ offsets,
+        /*length=*/ sizeof(offsets),
+        /*options=*/ MTL::ResourceStorageModeShared);
+
+    constexpr float _coord = 0.15f;
+    const Vert verts[3] = {
+      {{0.0f, _coord, 0.0f, 1.0f}, {1, 0, 0, 1}},
+      {{-_coord, -_coord, 0.0f, 1.0f}, {0, 1, 0, 1}},
+      {{_coord, -_coord, 0.0f, 1.0f}, {0, 0, 1, 1}},
+    };
+    MTL::Buffer *verts_buf = device->newBuffer(
+        /*pointer=*/ verts,
+        /*length=*/ sizeof(verts),
+        /*options=*/ MTL::ResourceStorageModeShared);
+
+    // Color-filled for all `instanceCount` triangles.
+    enc->setRenderPipelineState(pstates[1].get());
+    // enc->setVertexBytes(offset, sizeof(offset) /*length=*/, 0 /*index=*/);
+    enc->setVertexBuffer(offsets_buf, /*offset=*/ 0, /*index=*/ 0);
+    enc->setVertexBuffer(verts_buf, /*offset=*/ 0, /*index=*/ 1);
+    enc->drawPrimitives(MTL::PrimitiveTypeTriangle,
+        /*vertexStart=*/ NS::UInteger(0),
+        /*vertexCount=*/ NS::UInteger(3),
+        /*instanceCount=*/ NS::UInteger(6));
     for (const auto &offset : offsets)
     {
-      // Color-filled for this triangle
-      enc->setRenderPipelineState(pstates[1].get());
-      enc->setVertexBytes(offset, sizeof(offset) /*length=*/, 0 /*index=*/);
-      enc->drawPrimitives(MTL::PrimitiveTypeTriangle,
-          NS::UInteger(0) /*vertexStart=*/, NS::UInteger(3) /*vertexCount=*/);
-
-      // Outline-drawed for this triangle
+      // Outline-drawed for this triangle.
       enc->setRenderPipelineState(pstates[2].get());
       enc->setVertexBytes(offset, sizeof(offset) /*length=*/, 0 /*index=*/);
       enc->drawPrimitives(MTL::PrimitiveTypeLineStrip,
@@ -208,15 +246,15 @@ public:
     }
 
     enc->endEncoding();
-    cmd->presentDrawable(view->currentDrawable());
+    cmd->presentDrawable(drawable);
     cmd->commit();
   }
 
   void drawableSizeWillChange(MTK::View *view, CGSize size) override {}
 
 private:
-  float x = 0.0f;
-  float y = 0.0f;
+  float x_ = 0.0f;
+  float y_ = 0.0f;
 };
 
 static void move_fg_obj_by_mouse_click(float x, float y, void *ctx)
@@ -503,7 +541,7 @@ int main()
   // Renders phase.
   //
 
-  Renderer *renderer = new Renderer(mtl_cmd_queue, mtl_render_pstates, mtl_txt);
+  Renderer *renderer = new Renderer(mtl_dev.get(), mtl_cmd_queue, mtl_render_pstates, mtl_txt);
   app_view->setDelegate(renderer);
   app_view->setPaused(false);
   app_view->setEnableSetNeedsDisplay(false);
